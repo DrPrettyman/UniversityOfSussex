@@ -97,6 +97,9 @@ def get_data():
     df_dep = get_dep_vars(frames)
     df = pd.merge(df_ind, df_dep, how='left', on=['lot', 'test'])
     
+    # Create a boolean "control" column
+    df['control'] = df.isna().any(axis=1)
+    
     # Calculate the means of the controls to use as a baseline for 
     # the increase in impurities and decay of the assay.
     df_control = df[df['temperature'].isna()]
@@ -113,27 +116,31 @@ def get_data():
     for _dv in ['imp_a', 'imp_b']:
         df[f'{_dv}_inc'] = df.apply(
             lambda _df: (_df[_dv] - controls[_df['lot']][_dv]), axis=1
-        )    
+        )
+        
+    # For the IVs (exposure, temp, humidity), calculate a normalized version 
+    # (std=1, mean=0)
+    ivs = ['exposure_time', 'temperature', 'humidity']
+
+    df[[_col+'_norm' for _col in ivs]] = df.groupby(['lot', 'control'])[ivs].transform(
+        lambda x: (x - x.mean()) / x.std()
+    )
+
+    # Combine into an "environment coefficient" by taking the square root of 
+    # the sum of squares of the normalized values
+    df['environment_coef'] = (df[[_col+'_norm' for _col in ivs]]**2).sum(axis=1).apply(np.sqrt)
 
     # for the increase/decay factors, calculate a standardised version of each 
     # by dividing by the maximum value, so that all increase/decay factors are 
     # in the [0, 1] range.
     dvs = ['assay_dec', 'imp_a_inc', 'imp_b_inc']
-    max_df = pd.merge(
-        df[['lot'] + dvs],
-        df.dropna()[['lot'] + dvs].groupby(by='lot').max().reset_index(),
-        how='left', on='lot', suffixes=('', '_max')
+    df[[_col+'_norm' for _col in dvs]] = df.groupby(['lot', 'control'])[dvs].transform(
+        lambda x: x / x.max()
     )
-    for _col in dvs:
-        max_df[_col+'_norm'] = max_df[_col] / max_df[_col+'_max']
-    norm_df = max_df[[_col+'_norm' for _col in dvs]].copy()
-
-    # Add these to the main dataframe
-    df = pd.concat([df, norm_df], axis=1)
 
     # Create a "degradation coefficient" by combining the three measurements
     # Note: could also use Mahalanobis Distance
-    df['degradation_coef'] = (norm_df**2).sum(axis=1).apply(np.sqrt)
+    df['degradation_coef'] = (df[[_col+'_norm' for _col in dvs]]**2).sum(axis=1).apply(np.sqrt)
     
     # create a mapping key for our new column names to the original
     vars_key_map = dict()
